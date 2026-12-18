@@ -111,8 +111,6 @@ public class InventoryManipulation {
      * Runs though each inventory to find and use the items required for the building inventory.
      * See {@link #collectInventories(ItemStack, EntityPlayer, World, NetworkIO.Operation)} to find the order of inventories returned.
      *
-     * @implNote Call {@link GadgetUtils#clearCachedRemoteInventory GadgetUtils#clearCachedRemoteInventory} when done using this method
-     *
      * @return boolean based on if the method was able to supply any amount of items. If the method is called requiring
      *         10 items and we only find 5 we still return true. We only return false if no items where supplied.
      *         This is by design.
@@ -200,9 +198,6 @@ public class InventoryManipulation {
         int countItem(ItemStack tool, ItemStack stack);
     }
 
-    /**
-     * Call {@link GadgetUtils#clearCachedRemoteInventory GadgetUtils#clearCachedRemoteInventory} when done using this method
-     */
     public static int countItem(ItemStack itemStack, EntityPlayer player, World world) {
         return countItem(itemStack, player, (tool, stack) -> {
             IItemHandler remoteInventory = GadgetUtils.getRemoteInventory(tool, world, player);

@@ -14,6 +14,16 @@
 
 `Dire's Building Gadgets` aims to make building a little bit easier. At this time there are `four` tools, and they are described below. Alternatively, watch the following mod spotlight for instructions!
 
+## Community Edition support policy
+This fork targets Minecraft 1.12.2 only. The `1.12.x` branch is Forge-first for the initial maintenance window so existing Forge 1.12.2 packs can keep receiving performance fixes. Cleanroom/CRL compatibility is a forward target, and the project is expected to become CRL-only after the Forge-first period ends.
+
+Server operators can reload runtime-safe settings from `Building Gadgets.cfg`
+with `/bgreload`. Async budgets, scheduler mode, planning threads, costs and
+blacklists apply without restarting. Recipe/feature switches and durability
+values marked as restart-required remain pending until the next restart.
+
+The first CE performance track moves large gadget operations onto a server-side job pipeline: world and inventory access stay on the main server thread, while pure planning work can run in the background and large block batches are committed across multiple ticks.
+
 ## Usage
 To see how to use Dires `Building Gadgets` refer to our [Wiki](https://github.com/Direwolf20-MC/BuildingGadgets/wiki) and well as Direwolf's Spotlights - [Spotlight Part One](https://youtu.be/D4Ib4h7aTSk) and [Spotlight Part Two](https://youtu.be/JS1Xx_kwQQ0)
 

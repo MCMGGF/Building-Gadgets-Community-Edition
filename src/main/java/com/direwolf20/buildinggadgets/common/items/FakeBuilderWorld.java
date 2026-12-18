@@ -2,6 +2,7 @@ package com.direwolf20.buildinggadgets.common.items;
 
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.init.Blocks;
+import net.minecraft.init.Biomes;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
@@ -13,25 +14,29 @@ import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
 import javax.annotation.Nullable;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 
 public class FakeBuilderWorld implements IBlockAccess {
-    private Set<BlockPos> positions;
-    private IBlockState state;
-    private World realWorld;
-    private final IBlockState AIR = Blocks.AIR.getDefaultState();
+    private static final IBlockState AIR = Blocks.AIR.getDefaultState();
+    private static final Snapshot EMPTY = new Snapshot(null, AIR, Collections.<BlockPos>emptySet());
 
+    private volatile Snapshot snapshot = EMPTY;
 
     public void setWorldAndState(World rWorld, IBlockState setBlock, Set<BlockPos> coordinates) {
-        this.state = setBlock;
-        this.realWorld = rWorld;
-        positions = coordinates;
+        snapshot = new Snapshot(rWorld, setBlock == null ? AIR : setBlock, coordinates);
+    }
+
+    public void reset() {
+        snapshot = EMPTY;
     }
 
     @Override
     @SideOnly(Side.CLIENT)
     public int getCombinedLight(BlockPos pos, int lightValue) {
-        return realWorld.getCombinedLight(pos, lightValue);
+        Snapshot local = snapshot;
+        return local.realWorld == null ? lightValue : local.realWorld.getCombinedLight(pos, lightValue);
     }
 
     @Nullable
@@ -43,17 +48,23 @@ public class FakeBuilderWorld implements IBlockAccess {
 
     @Override
     public IBlockState getBlockState(BlockPos pos) {
-        return positions.contains(pos) ? state : AIR;
+        if (pos == null)
+            return AIR;
+        Snapshot local = snapshot;
+        return local.positions.contains(pos) ? local.state : AIR;
     }
 
     @Override
     public boolean isAirBlock(BlockPos pos) {
-        return !positions.contains(pos);
+        if (pos == null)
+            return true;
+        return !snapshot.positions.contains(pos);
     }
 
     @Override
     public Biome getBiome(BlockPos pos) {
-        return realWorld.getBiome(pos);
+        Snapshot local = snapshot;
+        return local.realWorld == null ? Biomes.PLAINS : local.realWorld.getBiome(pos);
     }
 
     @Override
@@ -63,11 +74,28 @@ public class FakeBuilderWorld implements IBlockAccess {
 
     @Override
     public WorldType getWorldType() {
-        return realWorld.getWorldType();
+        Snapshot local = snapshot;
+        return local.realWorld == null ? WorldType.DEFAULT : local.realWorld.getWorldType();
     }
 
     @Override
     public boolean isSideSolid(BlockPos pos, EnumFacing side, boolean _default) {
         return getBlockState(pos).isSideSolid(this, pos, side);
+    }
+
+    private static final class Snapshot {
+        private final World realWorld;
+        private final IBlockState state;
+        private final Set<BlockPos> positions;
+
+        private Snapshot(World realWorld, IBlockState state, Set<BlockPos> coordinates) {
+            this.realWorld = realWorld;
+            this.state = state == null ? AIR : state;
+            if (coordinates == null || coordinates.isEmpty()) {
+                this.positions = Collections.emptySet();
+            } else {
+                this.positions = Collections.unmodifiableSet(new HashSet<BlockPos>(coordinates));
+            }
+        }
     }
 }

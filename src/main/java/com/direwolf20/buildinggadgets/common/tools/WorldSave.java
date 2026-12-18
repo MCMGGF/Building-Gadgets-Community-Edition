@@ -25,24 +25,35 @@ public class WorldSave extends WorldSavedData {
     }
 
     public void addToMap(String UUID, NBTTagCompound tagCompound) {
-        tagMap.put(UUID, tagCompound);
+        writeCompoundToUUID(UUID, tagCompound);
+    }
+
+    public void writeCompoundToUUID(String UUID, NBTTagCompound tagCompound) {
+        if (tagCompound == null) {
+            tagMap.remove(UUID);
+        } else {
+            tagMap.put(UUID, tagCompound.copy());
+        }
         markDirty();
     }
 
     public Map<String, NBTTagCompound> getTagMap() {
-        return tagMap;
+        return copyMap(tagMap);
     }
 
     public void setTagMap(Map<String, NBTTagCompound> newMap) {
-        tagMap = new HashMap<String, NBTTagCompound>(newMap);
+        tagMap = copyMap(newMap);
+        markDirty();
     }
 
     public NBTTagCompound getCompoundFromUUID(String UUID) {
-        return tagMap.get(UUID);
+        NBTTagCompound compound = tagMap.get(UUID);
+        return compound == null ? null : compound.copy();
     }
 
     @Override
     public void readFromNBT(NBTTagCompound nbt) {
+        tagMap.clear();
         if (nbt.hasKey(TAG_NAME)) {
             NBTTagList tagList = nbt.getTagList(TAG_NAME, Constants.NBT.TAG_COMPOUND);
 
@@ -50,7 +61,7 @@ public class WorldSave extends WorldSavedData {
                 NBTTagCompound mapTag = tagList.getCompoundTagAt(i);
                 String ID = mapTag.getString("UUID");
                 NBTTagCompound tagCompound = mapTag.getCompoundTag("tag");
-                tagMap.put(ID, tagCompound);
+                tagMap.put(ID, tagCompound.copy());
             }
         }
     }
@@ -62,7 +73,7 @@ public class WorldSave extends WorldSavedData {
         for (Map.Entry<String, NBTTagCompound> entry : tagMap.entrySet()) {
             NBTTagCompound map = new NBTTagCompound();
             map.setString("UUID", entry.getKey());
-            map.setTag("tag", entry.getValue());
+            map.setTag("tag", entry.getValue().copy());
             tagList.appendTag(map);
         }
         nbt.setTag(TAG_NAME, tagList);
@@ -71,6 +82,20 @@ public class WorldSave extends WorldSavedData {
 
     public void markForSaving() {
         markDirty();
+    }
+
+    private static Map<String, NBTTagCompound> copyMap(Map<String, NBTTagCompound> source) {
+        Map<String, NBTTagCompound> copy = new HashMap<String, NBTTagCompound>();
+        if (source == null)
+            return copy;
+
+        for (Map.Entry<String, NBTTagCompound> entry : source.entrySet()) {
+            NBTTagCompound value = entry.getValue();
+            if (value != null) {
+                copy.put(entry.getKey(), value.copy());
+            }
+        }
+        return copy;
     }
 
     public static WorldSave getWorldSave(World world) {

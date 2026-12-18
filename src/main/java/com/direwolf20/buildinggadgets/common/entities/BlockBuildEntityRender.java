@@ -1,6 +1,6 @@
 package com.direwolf20.buildinggadgets.common.entities;
 
-import com.direwolf20.buildinggadgets.common.BuildingGadgets;
+import com.direwolf20.buildinggadgets.client.util.RenderBufferRecovery;
 import com.direwolf20.buildinggadgets.common.blocks.ModBlocks;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
@@ -62,19 +62,8 @@ public class BlockBuildEntityRender extends Render<BlockBuildEntity> {
         if (renderBlockState == null) {
             renderBlockState = Blocks.COBBLESTONE.getDefaultState();
         }
-        try {
-            blockrendererdispatcher.renderBlockBrightness(renderBlockState, 1.0f);
-        } catch (Throwable t) {
-            Tessellator tessellator = Tessellator.getInstance();
-            BufferBuilder bufferBuilder = tessellator.getBuffer();
-            try {
-                // If the buffer is already not drawing then it'll throw
-                // and IllegalStateException... Very rare
-                bufferBuilder.finishDrawing();
-            } catch (IllegalStateException ex) {
-                BuildingGadgets.logger.error(getClass().getSimpleName() + ": Error within rendering method -> " + ex);
-            }
-        }
+        RenderBufferRecovery.renderBlockBrightness(
+                blockrendererdispatcher, renderBlockState, 1.0f, getClass().getSimpleName());
         GlStateManager.popMatrix();
 
 

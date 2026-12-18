@@ -1,6 +1,7 @@
 package com.direwolf20.buildinggadgets.common.tools;
 
 import com.direwolf20.buildinggadgets.client.RemoteInventoryCache;
+import com.direwolf20.buildinggadgets.client.util.RenderBufferRecovery;
 import com.direwolf20.buildinggadgets.common.BuildingGadgets;
 import com.direwolf20.buildinggadgets.common.blocks.ModBlocks;
 import com.direwolf20.buildinggadgets.common.config.SyncedConfig;
@@ -121,7 +122,8 @@ public class ToolRenders {
             if (fakeWorld.getWorldType() != WorldType.DEBUG_ALL_BLOCK_STATES)
                 state = renderBlockState.getActualState(fakeWorld, coordinate);
 
-            mc.getBlockRendererDispatcher().renderBlockBrightness(state, 1f);//Render the defined block
+            RenderBufferRecovery.renderBlockBrightness(
+                    mc.getBlockRendererDispatcher(), state, 1f, "Building Gadget overlay");
             GlStateManager.popMatrix();
         });
 
@@ -139,7 +141,8 @@ public class ToolRenders {
                 hasEnergy -= ModItems.gadgetBuilding.getDamageCost(heldItem);
 
             if (hasBlocks < 0 || hasEnergy < 0)
-                mc.getBlockRendererDispatcher().renderBlockBrightness(stainedGlassRed, 1f);
+                RenderBufferRecovery.renderBlockBrightness(
+                        mc.getBlockRendererDispatcher(), stainedGlassRed, 1f, "Building Gadget material overlay");
 
             // Move the render position back to where it was
             GlStateManager.popMatrix();
@@ -207,19 +210,15 @@ public class ToolRenders {
             }
 
             if (renderBlockState.getRenderType() != EnumBlockRenderType.INVISIBLE) {
-                try {
-                    dispatcher.renderBlockBrightness(state, 1f);//Render the defined block
-                } catch(NullPointerException ex) {
-                    // This is to stop crashes with blocks that have not been implemented
-                    // correctly by their mod authors.
-                    BuildingGadgets.logger.error(ToolRenders.class.getSimpleName() + ": Error within overlay rendering -> " + ex);
-                }
+                RenderBufferRecovery.renderBlockBrightness(
+                        dispatcher, state, 1f, "Exchanging Gadget block overlay");
 
                 GlStateManager.rotate(-90.0F, 0.0F, 1.0F, 0.0F); //Rotate it because i'm not sure why but we need to
             }
 
             GL14.glBlendColor(1F, 1F, 1F, 0.1f); //Set the alpha of the blocks we are rendering
-            dispatcher.renderBlockBrightness(stainedGlassWhite, 1f);//Render the defined block - White glass to show non-full block renders (Example: Torch)
+            RenderBufferRecovery.renderBlockBrightness(
+                    dispatcher, stainedGlassWhite, 1f, "Exchanging Gadget shape overlay");
             GlStateManager.popMatrix();
 
             GlStateManager.pushMatrix();
@@ -235,7 +234,8 @@ public class ToolRenders {
                 hasEnergy -= ModItems.gadgetExchanger.getDamageCost(heldItem);
 
             if (hasBlocks < 0 || hasEnergy < 0)
-                dispatcher.renderBlockBrightness(stainedGlassRed, 1f);
+                RenderBufferRecovery.renderBlockBrightness(
+                        dispatcher, stainedGlassRed, 1f, "Exchanging Gadget material overlay");
 
             // Move the render position back to where it was
             GlStateManager.popMatrix();
@@ -450,7 +450,8 @@ public class ToolRenders {
         GL14.glBlendColor(1F, 1F, 1F, 0.35f);
 
         // Render the overlay
-        mc.getBlockRendererDispatcher().renderBlockBrightness(stainedGlassYellow, 1f);
+        RenderBufferRecovery.renderBlockBrightness(
+                mc.getBlockRendererDispatcher(), stainedGlassYellow, 1f, "Linked inventory overlay");
         GlStateManager.popMatrix();
     }
 

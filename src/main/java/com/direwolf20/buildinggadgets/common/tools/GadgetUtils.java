@@ -7,8 +7,6 @@ import com.direwolf20.buildinggadgets.common.integration.NetworkProvider;
 import com.direwolf20.buildinggadgets.common.items.gadgets.GadgetBuilding;
 import com.direwolf20.buildinggadgets.common.items.gadgets.GadgetExchanger;
 import com.direwolf20.buildinggadgets.common.network.PacketRotateMirror;
-import com.google.common.base.Supplier;
-import com.google.common.base.Suppliers;
 import com.google.common.collect.HashMultiset;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Multiset;
@@ -36,7 +34,6 @@ import net.minecraft.util.text.TextComponentString;
 import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.util.text.TextFormatting;
 import net.minecraft.world.World;
-import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.items.CapabilityItemHandler;
 import net.minecraftforge.items.IItemHandler;
 
@@ -47,12 +44,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 public class GadgetUtils {
 
     private static final ImmutableList<String> LINK_STARTS = ImmutableList.of("http", "www");
-    private static Supplier<IItemHandler> remoteInventorySupplier;
 
     public static boolean mightBeLink(final String s) {
         return LINK_STARTS.stream().anyMatch(s::startsWith);
@@ -350,7 +345,7 @@ public class GadgetUtils {
     }
 
     public static void clearCachedRemoteInventory() {
-        remoteInventorySupplier = null;
+        // Compatibility hook for older call sites. Remote inventory resolution is now per-call.
     }
 
     @Nullable
@@ -359,25 +354,16 @@ public class GadgetUtils {
     }
 
     /**
-     * Call {@link #clearCachedRemoteInventory clearCachedRemoteInventory} when done using this method
+     * Resolves the currently bound remote inventory directly from the tool NBT on each call.
      */
     @Nullable
     public static IItemHandler getRemoteInventory(ItemStack tool, World world, EntityPlayer player, NetworkIO.Operation operation) {
-        if (remoteInventorySupplier == null) {
-            remoteInventorySupplier = Suppliers.memoizeWithExpiration(() -> {
-                Integer dim = getDIMFromNBT(tool, "boundTE");
-                if (dim == null)
-                    return null;
+        Integer dim = getDIMFromNBT(tool, "boundTE");
+        if (dim == null)
+            return null;
 
-                // Check if the Dimension actually exists. (Thanks RFTools...)
-                if (DimensionManager.getWorld(dim) == null)
-                    return null;
-
-                BlockPos pos = getPOSFromNBT(tool, "boundTE");
-                return pos == null ? null : getRemoteInventory(pos, dim, world, player, operation);
-            }, 500, TimeUnit.MILLISECONDS);
-        }
-        return remoteInventorySupplier.get();
+        BlockPos pos = getPOSFromNBT(tool, "boundTE");
+        return pos == null ? null : getRemoteInventory(pos, dim, world, player, operation);
     }
 
     @Nullable
@@ -387,8 +373,10 @@ public class GadgetUtils {
 
     @Nullable
     public static IItemHandler getRemoteInventory(BlockPos pos, int dim, World world, EntityPlayer player, NetworkIO.Operation operation) {
+        if (world == null)
+            return null;
         MinecraftServer server = world.getMinecraftServer();
-        if (server == null) return null;
+        if (server == null || !server.isCallingFromMinecraftThread()) return null;
         World worldServer = server.getWorld(dim);
         if (worldServer == null) return null;
         return getRemoteInventory(pos, worldServer, player, operation);
@@ -396,6 +384,11 @@ public class GadgetUtils {
 
     @Nullable
     public static IItemHandler getRemoteInventory(BlockPos pos, World world, EntityPlayer player, NetworkIO.Operation operation) {
+        if (world == null || pos == null)
+            return null;
+        MinecraftServer server = world.getMinecraftServer();
+        if (server != null && !server.isCallingFromMinecraftThread())
+            return null;
         TileEntity te = world.getTileEntity(pos);
         if (te == null) return null;
         IItemHandler network = NetworkProvider.getWrappedNetwork(te, player, operation);

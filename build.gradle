@@ -1,6 +1,7 @@
 buildscript {
     repositories {
         jcenter()
+        mavenCentral()
         maven { url = "http://files.minecraftforge.net/maven" }
     }
     dependencies {
@@ -11,6 +12,9 @@ buildscript {
 apply plugin: 'net.minecraftforge.gradle.forge'
 //Only edit below this line, the above code adds and enables the necessary things for Forge to be setup.
 
+
+def localCompatLibsDir = file("build/local-compat-libs")
+def useLocalCompatLibs = localCompatLibsDir.exists()
 
 group = "com.direwolf20.buildinggadgets" // http://maven.apache.org/guides/mini/guide-naming-conventions.html
 archivesBaseName = "BuildingGadgets"
@@ -37,60 +41,70 @@ minecraft {
 }
 
 repositories {
+    mavenCentral()
     maven {
-        name "tterrag's Maven" // CTM
-        url "https://maven.tterrag.com/"
+        name = "Forge"
+        url = "https://maven.minecraftforge.net/"
     }
-    maven {
-        name "Raoulvdberge Repo" // RS
-        url "https://repo.refinedmods.com/"
-    }
-    maven {
-        name = "DVS1 Maven" // AE2
-        url = "https://dvs1.progwml6.com/files/maven/"
-    }
-    maven {
-        name = "CurseForge" // SSN, Mekanism, Cyclic
-        url = "https://minecraft.curseforge.com/api/maven/"
-    }
-    maven {
-        name = "Covers" // CoFH
-        url = "https://maven.covers1624.net/"
-    }
-    maven {
-        name = "Mod Maven" // AA
-        url = "https://modmaven.k-4u.nl/"
-    }
-    maven {
-        name "Jared's Repo" // EI
-        url "https://maven.blamejared.com/"
-    }
-    maven {
-        name "IC2" // IC2, Forestry
-        url "http://maven.ic2.player.to/"
-    }
-    maven {
-        name = "CoFH Maven"
-        url = "http://maven.covers1624.net"
+    if (!useLocalCompatLibs) {
+        maven {
+            name "tterrag's Maven" // CTM
+            url "https://maven.tterrag.com/"
+        }
+        maven {
+            name "Raoulvdberge Repo" // RS
+            url "https://repo.refinedmods.com/"
+        }
+        maven {
+            name = "DVS1 Maven" // AE2
+            url = "https://dvs1.progwml6.com/files/maven/"
+        }
+        maven {
+            name = "CurseForge" // SSN, Mekanism, Cyclic
+            url = "https://minecraft.curseforge.com/api/maven/"
+        }
+        maven {
+            name = "CurseMaven" // fallback for old CurseForge/RefinedMods artifacts
+            url = "https://cursemaven.com"
+        }
+        maven {
+            name = "Mod Maven" // AA, IE, IC2, Forestry, CoFH mirror
+            url = "https://modmaven.k-4u.nl/"
+        }
+        maven {
+            name "Jared's Repo" // EI
+            url "https://maven.blamejared.com/"
+        }
+        maven {
+            name "IC2" // IC2, Forestry
+            url "http://maven.ic2.player.to/"
+        }
     }
 }
 
 dependencies {
-    runtime "cofh:RedstoneFlux:1.12-${rf_version}:universal"
-    runtime "team.chisel.ctm:CTM:MC${minecraft_version}-${ctm_version}"
-    deobfCompile "team.chisel.ctm:CTM:MC${minecraft_version}-${ctm_version}:api"
-    deobfCompile "refinedstorage:refinedstorage:${rs_version}:api"
-    deobfCompile "appeng:appliedenergistics2:${ae2_version}:api"
-    deobfCompile "simple-storage-network:SimpleStorageNetwork:${ssn_version}"
-    deobfCompile "cofh:CoFHCore:${cofh_core_version}:universal"
-    deobfCompile "de.ellpeck.actuallyadditions:ActuallyAdditions:${aa_version}:api"
-    deobfCompile "blusunrize:ImmersiveEngineering:${ei_version}"
-    deobfCompile "net.industrial-craft:industrialcraft-2:${ic2_version}:api"
-    deobfCompile "net.sengir.forestry:forestry_${forestry_version}:api"
-    deobfCompile "mekanism:Mekanism:${mekanism_version}"
-    deobfCompile "cyclic:Cyclic:${cyclic_version}"
+    if (useLocalCompatLibs) {
+        compile fileTree(dir: localCompatLibsDir, include: ["*.jar"])
+    } else {
+        runtime "cofh:RedstoneFlux:1.12-${rf_version}:universal"
+        runtime "team.chisel.ctm:CTM:MC${minecraft_version}-${ctm_version}"
+        deobfCompile "team.chisel.ctm:CTM:MC${minecraft_version}-${ctm_version}:api"
+        deobfCompile "curse.maven:refined-storage-243076:2745458"
+        deobfCompile "curse.maven:applied-energistics-2-223794:2747063"
+        deobfCompile "curse.maven:simple-storage-network-268495:2735704"
+        deobfCompile "cofh:CoFHCore:${cofh_core_version}:universal"
+        deobfCompile "de.ellpeck.actuallyadditions:ActuallyAdditions:${aa_version}:api"
+        deobfCompile "blusunrize:ImmersiveEngineering:${ei_version}"
+        deobfCompile "net.industrial-craft:industrialcraft-2:${ic2_version}:api"
+        deobfCompile "net.sengir.forestry:forestry_${forestry_version}:api"
+        deobfCompile "curse.maven:mekanism-268560:2572882"
+        deobfCompile "curse.maven:cyclic-239286:2755366"
+    }
 
+    testCompile "junit:junit:4.12"
     testCompile "org.junit.jupiter:junit-jupiter-api:5.4.0"
+    testCompile "org.junit.platform:junit-platform-launcher:1.4.0"
+    testRuntime "org.junit.jupiter:junit-jupiter-engine:5.4.0"
 
     // you may put jars on which you depend on in ./libs
     // or you may define them like so..
@@ -132,4 +146,9 @@ processResources {
     from(sourceSets.main.resources.srcDirs) {
         exclude 'mcmod.info'
     }
+}
+
+test {
+    // Gradle 2.14 still runs tests with the JUnit 4 runner; JUnitPlatformTest boots Jupiter.
+    includes = ['**/JUnitPlatformTest.class']
 }

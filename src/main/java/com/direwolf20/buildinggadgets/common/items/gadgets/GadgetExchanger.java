@@ -1,15 +1,24 @@
 package com.direwolf20.buildinggadgets.common.items.gadgets;
 
 import com.direwolf20.buildinggadgets.common.config.SyncedConfig;
+import com.direwolf20.buildinggadgets.common.building.Context;
 import com.direwolf20.buildinggadgets.common.entities.BlockBuildEntity;
 import com.direwolf20.buildinggadgets.common.items.FakeBuilderWorld;
 import com.direwolf20.buildinggadgets.common.items.ModItems;
+import com.direwolf20.buildinggadgets.common.jobs.JobContext;
+import com.direwolf20.buildinggadgets.common.jobs.GadgetJobManager;
+import com.direwolf20.buildinggadgets.common.jobs.PlacementAction;
+import com.direwolf20.buildinggadgets.common.jobs.PlacementCommitResult;
+import com.direwolf20.buildinggadgets.common.jobs.PlacementCommitter;
+import com.direwolf20.buildinggadgets.common.jobs.PlacementPlan;
+import com.direwolf20.buildinggadgets.common.jobs.PositionBatchJob;
 import com.direwolf20.buildinggadgets.common.tools.*;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.client.util.ITooltipFlag;
 import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Enchantments;
 import net.minecraft.init.Items;
@@ -23,6 +32,7 @@ import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.util.text.TextFormatting;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldType;
+import net.minecraft.world.WorldServer;
 import net.minecraftforge.common.util.BlockSnapshot;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
@@ -30,14 +40,16 @@ import net.minecraftforge.fml.relauncher.SideOnly;
 import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
+import java.util.UUID;
 
 import static com.direwolf20.buildinggadgets.common.tools.GadgetUtils.*;
 
 public class GadgetExchanger extends GadgetGeneric {
-
-    private static final FakeBuilderWorld fakeWorld = new FakeBuilderWorld();
 
     public GadgetExchanger() {
         super("exchangertool");
@@ -116,7 +128,7 @@ public class GadgetExchanger extends GadgetGeneric {
             if (player.isSneaking()) {
                 selectBlock(itemstack, player);
             } else {
-                exchange(player, itemstack);
+                exchange(player, itemstack, hand);
             }
         } else if (!player.isSneaking()) {
             ToolRenders.updateInventoryCache();
@@ -142,54 +154,106 @@ public class GadgetExchanger extends GadgetGeneric {
         player.sendStatusMessage(new TextComponentString(TextFormatting.DARK_AQUA + new TextComponentTranslation("message.gadget.toolrange").getUnformattedComponentText() + ": " + range), true);
     }
 
-    private boolean exchange(EntityPlayer player, ItemStack stack) {
-        World world = player.world;
-        List<BlockPos> coords = getAnchor(stack);
+    private boolean exchange(EntityPlayer player, ItemStack stack, EnumHand hand) {
+        if (!(player instanceof EntityPlayerMP))
+            return false;
 
-        if (coords.size() == 0) { //If we don't have an anchor, build in the current spot
+        World world = player.world;
+        Iterator<BlockPos> coords;
+        Predicate<BlockPos> captureFilter = pos -> true;
+        List<BlockPos> anchor = getAnchor(stack);
+
+        if (anchor.size() == 0) {
             RayTraceResult lookingAt = VectorTools.getLookingAt(player, stack);
-            if (lookingAt == null) { //If we aren't looking at anything, exit
+            if (lookingAt == null) {
                 return false;
             }
             BlockPos startBlock = lookingAt.getBlockPos();
             EnumFacing sideHit = lookingAt.sideHit;
-//            IBlockState setBlock = getToolBlock(stack);
-            coords = ExchangingModes.collectPlacementPos(world, player, startBlock, sideHit, stack, startBlock);
-        } else { //If we do have an anchor, erase it (Even if the build fails)
+            Context context = getToolMode(stack).getModeImplementation().createExecutionContext(player, startBlock, sideHit, stack);
+            coords = context.getPositionSequence().iterator();
+            BiPredicate<BlockPos, IBlockState> validator = context.getValidatorFactory().createValidatorFor(world, stack, player, startBlock);
+            captureFilter = pos -> validator.test(pos, context.getBlockProvider().at(pos));
+        } else {
+            coords = anchor.iterator();
             setAnchor(stack, new ArrayList<BlockPos>());
         }
-        Set<BlockPos> coordinates = new HashSet<BlockPos>(coords);
 
-        ItemStack heldItem = getGadget(player);
-        if (heldItem.isEmpty())
+        final ItemStack heldItem = player.getHeldItem(hand);
+        if (heldItem.isEmpty() || !(heldItem.getItem() instanceof GadgetExchanger))
             return false;
 
-        IBlockState blockState = getToolBlock(heldItem);
+        final IBlockState blockState = getToolBlock(heldItem);
+        if (blockState == Blocks.AIR.getDefaultState())
+            return false;
 
-        if (blockState != Blocks.AIR.getDefaultState()) {  //Don't attempt a build if a block is not chosen -- Typically only happens on a new tool.
-            IBlockState state = Blocks.AIR.getDefaultState(); //Initialize a new State Variable for use in the fake world
-            fakeWorld.setWorldAndState(player.world, blockState, coordinates); // Initialize the fake world's blocks
-            for (BlockPos coordinate : coords) {
-                if (fakeWorld.getWorldType() != WorldType.DEBUG_ALL_BLOCK_STATES) {
-                    try {
-                        state = blockState.getActualState(fakeWorld, coordinate);  //Get the state of the block in the fake world (This lets fences be connected, etc)
-                    } catch (Exception var8) {
+        final UUID toolIdentity = JobContext.ensureJobUuid(heldItem);
+        final FakeBuilderWorld fakeWorld = new FakeBuilderWorld();
+        PositionBatchJob job = new PositionBatchJob(
+                coords,
+                captureFilter,
+                pos -> new PlacementAction(PlacementAction.Type.EXCHANGE, pos),
+                new PlacementCommitter() {
+                    @Override
+                    public boolean commit(WorldServer jobWorld, EntityPlayerMP jobPlayer, PlacementAction action) {
+                        return commitResult(jobWorld, jobPlayer, action).didApply();
                     }
+
+                    @Override
+                    public PlacementCommitResult commitResult(WorldServer jobWorld, EntityPlayerMP jobPlayer, PlacementAction action) {
+                        BlockPos coordinate = action.getPos();
+                        if (!jobWorld.isBlockLoaded(coordinate))
+                            return PlacementCommitResult.SKIPPED_CHUNK_UNLOADED;
+
+                        ItemStack tool = jobPlayer.getHeldItem(hand);
+                        if (tool.isEmpty() || tool.getItem() != GadgetExchanger.this
+                                || !toolIdentity.equals(JobContext.readJobUuid(tool))) {
+                            return PlacementCommitResult.FAILED;
+                        }
+
+                        IBlockState state = blockState;
+                        if (fakeWorld.getWorldType() != WorldType.DEBUG_ALL_BLOCK_STATES) {
+                            try {
+                                state = blockState.getActualState(fakeWorld, coordinate);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        return exchangeBlock(jobWorld, jobPlayer, coordinate, state, hand, tool);
+                    }
+                },
+                () -> {
+                    fakeWorld.reset();
+                    GadgetUtils.clearCachedRemoteInventory();
+                },
+                () -> {
+                    fakeWorld.reset();
+                    GadgetUtils.clearCachedRemoteInventory();
+                },
+                null) {
+            private Set<BlockPos> coordinates = new HashSet<BlockPos>();
+
+            @Override
+            protected void beforeCommit(WorldServer world, EntityPlayerMP player, PlacementPlan plan) {
+                coordinates = new HashSet<BlockPos>();
+                for (PlacementAction action : plan) {
+                    coordinates.add(action.getPos());
                 }
-                //Get the extended block state in the fake world
-                //Disabled to fix Chisel
-                //state = state.getBlock().getExtendedState(state, fakeWorld, coordinate);
-                exchangeBlock(world, player, coordinate, state);
             }
-            GadgetUtils.clearCachedRemoteInventory();
-        }
-        return true;
+
+            @Override
+            protected void beforeCommitStep(WorldServer world, EntityPlayerMP player, PlacementPlan plan) {
+                fakeWorld.setWorldAndState(world, blockState, coordinates);
+            }
+        };
+
+        return GadgetJobManager.submit((EntityPlayerMP) player, hand, heldItem, job).isAccepted();
     }
 
-    private boolean exchangeBlock(World world, EntityPlayer player, BlockPos pos, IBlockState setBlock) {
+    private PlacementCommitResult exchangeBlock(World world, EntityPlayer player, BlockPos pos, IBlockState setBlock,
+                                                EnumHand hand, ItemStack tool) {
         // This is unlikely but good to be sure
         if( world.isOutsideBuildHeight(pos) )
-            return false;
+            return PlacementCommitResult.SKIPPED_WORLD_CHANGED;
 
         IBlockState currentBlock = world.getBlockState(pos);
         ItemStack itemStack;
@@ -203,10 +267,6 @@ public class GadgetExchanger extends GadgetGeneric {
         if (itemStack.getItem().equals(Items.AIR)) {
             itemStack = setBlock.getBlock().getPickBlock(setBlock, null, world, pos, player);
         }
-
-        ItemStack tool = getGadget(player);
-        if (tool.isEmpty())
-            return false;
 
         NonNullList<ItemStack> drops = NonNullList.create();
         setBlock.getBlock().getDrops(drops, world, pos, setBlock, 0);
@@ -222,32 +282,32 @@ public class GadgetExchanger extends GadgetGeneric {
         if (InventoryManipulation.countItem(itemStack, player, world) < neededItems) {
             ItemStack constructionPaste = new ItemStack(ModItems.constructionPaste);
             if (InventoryManipulation.countPaste(player) < neededItems) {
-                return false;
+                return PlacementCommitResult.SKIPPED_NO_MATERIAL;
             }
             itemStack = constructionPaste.copy();
             useConstructionPaste = true;
         }
 
         if (!player.isAllowEdit()) {
-            return false;
+            return PlacementCommitResult.SKIPPED_WORLD_CHANGED;
         }
         if (!world.isBlockModifiable(player, pos)) {
-            return false;
+            return PlacementCommitResult.SKIPPED_WORLD_CHANGED;
         }
 
         if (!GadgetGeneric.EmitEvent.breakBlock(world, pos, currentBlock, player)) {
-            return false;
+            return PlacementCommitResult.SKIPPED_WORLD_CHANGED;
         }
 
         if (!this.canUse(tool, player))
-            return false;
+            return PlacementCommitResult.FAILED;
 
         if (!GadgetExchanger.canPlaceBlockAt(world, pos, setBlock, currentBlock))
-            return false;
+            return PlacementCommitResult.SKIPPED_WORLD_CHANGED;
 
         BlockSnapshot blockSnapshot = BlockSnapshot.getBlockSnapshot(world, pos);
-        if (!GadgetGeneric.EmitEvent.placeBlock(player, blockSnapshot, player.getHorizontalFacing(), player.getActiveHand())) {
-            return false;
+        if (!GadgetGeneric.EmitEvent.placeBlock(player, blockSnapshot, player.getHorizontalFacing(), hand)) {
+            return PlacementCommitResult.SKIPPED_WORLD_CHANGED;
         }
 
         boolean useItemSuccess;
@@ -264,10 +324,10 @@ public class GadgetExchanger extends GadgetGeneric {
                 currentBlock.getBlock().harvestBlock(world, player, pos, currentBlock, world.getTileEntity(pos), tool);
 
             world.spawnEntity(new BlockBuildEntity(world, pos, player, setBlock, 3, getToolActualBlock(tool), useConstructionPaste));
-            return true;
+            return PlacementCommitResult.COMMITTED;
         }
 
-        return false;
+        return PlacementCommitResult.FAILED;
     }
 
     /**

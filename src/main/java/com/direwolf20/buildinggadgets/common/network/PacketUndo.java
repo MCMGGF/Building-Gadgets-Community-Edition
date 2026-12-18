@@ -20,6 +20,8 @@ public class PacketUndo extends PacketEmpty {
         private void handle(MessageContext ctx) {
             EntityPlayerMP player = ctx.getServerHandler().player;
             ItemStack stack = GadgetGeneric.getGadget(player);
+            if (stack.isEmpty() || !(stack.getItem() instanceof GadgetGeneric))
+                return;
             GadgetGeneric item = (GadgetGeneric) stack.getItem();
             if (item instanceof GadgetBuilding)
                 ((GadgetBuilding) item).undoBuild(player);

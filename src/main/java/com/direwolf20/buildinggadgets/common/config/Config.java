@@ -28,6 +28,8 @@ public class Config {
 
     private static final String LANG_KEY_PASTE_CONTAINERS_CAPACITY = LANG_KEY_PASTE_CONTAINERS + ".capacity";
 
+    private static final String LANG_KEY_ASYNC_JOBS = LANG_KEY_GADGETS + ".asyncJobs";
+
     private static final String LANG_KEY_GADGETS_ENERGY = LANG_KEY_GADGETS + ".energyCost";
 
     private static final String LANG_KEY_GADGETS_DAMAGE = LANG_KEY_GADGETS + ".damageCost";
@@ -137,6 +139,11 @@ public class Config {
         @LangKey(LANG_KEY_GADGETS + ".maxEnergy")
         public int maxEnergy = 500000;
 
+        @Name("Async Job Settings")
+        @Comment("Controls server-side tick budgeting for Building Gadgets operations.")
+        @LangKey(LANG_KEY_ASYNC_JOBS)
+        public CategoryAsyncJobs subCategoryAsyncJobs = new CategoryAsyncJobs();
+
         @Name("Building Gadget")
         @Comment("Energy Cost & Durability of the Building Gadget")
         @LangKey(LANG_KEY_GADGET_BUILDING)
@@ -156,6 +163,81 @@ public class Config {
         @Comment("Energy Cost & Durability of the Copy-Paste Gadget")
         @LangKey(LANG_KEY_GADGET_COPY_PASTE)
         public CategoryGadgetCopyPaste subCategoryGadgetCopyPaste = new CategoryGadgetCopyPaste();
+
+        public static final class CategoryAsyncJobs {
+            private CategoryAsyncJobs() {
+            }
+
+            @Name("Scheduler Mode")
+            @Comment("GLOBAL_SHARED shares the server tick budgets across all active jobs. PER_PLAYER gives each active job its own snapshot and commit budgets.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".schedulerMode")
+            public String schedulerMode = "GLOBAL_SHARED";
+
+            @Name("Enable Async Planning")
+            @Comment("When enabled, large gadget operations are split across server ticks and pure planning work may run on a background thread.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".enableAsyncPlanning")
+            public boolean enableAsyncPlanning = true;
+
+            @RangeInt(min = 1, max = 8)
+            @Name("Planning Threads")
+            @Comment("Number of background threads used for pure data planning. World access remains on the server thread.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".planningThreads")
+            public int planningThreads = 1;
+
+            @RangeInt(min = 1)
+            @Name("Snapshot Blocks Per Tick")
+            @Comment("Maximum number of world positions a gadget job may inspect per server tick.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".snapshotBlocksPerTick")
+            public int snapshotBlocksPerTick = 2048;
+
+            @RangeInt(min = 100)
+            @Name("Snapshot Time Budget Micros")
+            @Comment("Maximum main-thread time one job may spend capturing world data in a tick.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".snapshotTimeBudgetMicros")
+            public int snapshotTimeBudgetMicros = 2000;
+
+            @RangeInt(min = 1)
+            @Name("Commit Blocks Per Tick")
+            @Comment("Maximum number of world mutations a gadget job may attempt per server tick.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".commitBlocksPerTick")
+            public int commitBlocksPerTick = 128;
+
+            @RangeInt(min = 100)
+            @Name("Commit Time Budget Micros")
+            @Comment("Maximum main-thread time one job may spend committing world changes in a tick.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".commitTimeBudgetMicros")
+            public int commitTimeBudgetMicros = 3000;
+
+            @RangeInt(min = 1)
+            @Name("Global Snapshot Blocks Per Tick")
+            @Comment("Total snapshot positions shared by all jobs in GLOBAL_SHARED mode.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".globalSnapshotBlocksPerTick")
+            public int globalSnapshotBlocksPerTick = 4096;
+
+            @RangeInt(min = 100)
+            @Name("Global Snapshot Time Budget Micros")
+            @Comment("Total capture time shared by all jobs in GLOBAL_SHARED mode.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".globalSnapshotTimeBudgetMicros")
+            public int globalSnapshotTimeBudgetMicros = 3000;
+
+            @RangeInt(min = 1)
+            @Name("Global Commit Blocks Per Tick")
+            @Comment("Total commit actions shared by all jobs in GLOBAL_SHARED mode.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".globalCommitBlocksPerTick")
+            public int globalCommitBlocksPerTick = 256;
+
+            @RangeInt(min = 100)
+            @Name("Global Commit Time Budget Micros")
+            @Comment("Total commit time shared by all jobs in GLOBAL_SHARED mode.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".globalCommitTimeBudgetMicros")
+            public int globalCommitTimeBudgetMicros = 5000;
+
+            @RangeInt(min = 20)
+            @Name("Job Timeout Ticks")
+            @Comment("Maximum consecutive ticks without progress before a gadget job is cancelled.")
+            @LangKey(LANG_KEY_ASYNC_JOBS + ".jobTimeoutTicks")
+            public int jobTimeoutTicks = 1200;
+        }
 
         public static final class CategoryGadgetBuilding {
             private CategoryGadgetBuilding(){ }

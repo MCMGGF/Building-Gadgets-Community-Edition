@@ -10,12 +10,18 @@ import com.direwolf20.buildinggadgets.common.config.SyncedConfig;
 import com.direwolf20.buildinggadgets.common.entities.BlockBuildEntity;
 import com.direwolf20.buildinggadgets.common.items.ITemplate;
 import com.direwolf20.buildinggadgets.common.items.ModItems;
+import com.direwolf20.buildinggadgets.common.jobs.CancelReason;
+import com.direwolf20.buildinggadgets.common.jobs.GadgetJob;
+import com.direwolf20.buildinggadgets.common.jobs.GadgetJobManager;
+import com.direwolf20.buildinggadgets.common.jobs.JobBudget;
+import com.direwolf20.buildinggadgets.common.jobs.JobContext;
+import com.direwolf20.buildinggadgets.common.jobs.PlacementAction;
+import com.direwolf20.buildinggadgets.common.jobs.PlacementPlan;
+import com.direwolf20.buildinggadgets.common.jobs.StepResult;
 import com.direwolf20.buildinggadgets.common.network.PacketBlockMap;
 import com.direwolf20.buildinggadgets.common.network.PacketHandler;
 import com.direwolf20.buildinggadgets.common.network.PacketRotateMirror;
 import com.direwolf20.buildinggadgets.common.tools.*;
-import com.google.common.collect.HashMultiset;
-import com.google.common.collect.Multiset;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.client.util.ITooltipFlag;
@@ -24,6 +30,7 @@ import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Enchantments;
 import net.minecraft.init.Items;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
@@ -40,10 +47,10 @@ import net.minecraft.world.World;
 import net.minecraftforge.common.util.BlockSnapshot;
 
 import javax.annotation.Nullable;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 public class GadgetCopyPaste extends GadgetGeneric implements ITemplate {
 
@@ -299,264 +306,50 @@ public class GadgetCopyPaste extends GadgetGeneric implements ITemplate {
 
     public static void rotateOrMirrorBlocks(ItemStack stack, EntityPlayer player, PacketRotateMirror.Operation operation) {
         if (!(getToolMode(stack) == ToolMode.Paste)) return;
-        if (player.world.isRemote) {
+        if (player.world.isRemote || !(player instanceof EntityPlayerMP) || operation == null) {
             return;
         }
-        GadgetCopyPaste tool = ModItems.gadgetCopyPaste;
-        List<BlockMap> blockMapList = new ArrayList<BlockMap>();
+        String uuid = getStoredUUID(stack);
+        if (uuid == null) return;
+
         WorldSave worldSave = WorldSave.getWorldSave(player.world);
-        NBTTagCompound tagCompound = worldSave.getCompoundFromUUID(tool.getUUID(stack));
-        BlockPos startPos = tool.getStartPos(stack);
-        if (startPos == null) return;
-        blockMapList = getBlockMapList(tagCompound);
-        List<Integer> posIntArrayList = new ArrayList<Integer>();
-        List<Integer> stateIntArrayList = new ArrayList<Integer>();
-        BlockMapIntState blockMapIntState = new BlockMapIntState();
+        NBTTagCompound sourceTag = worldSave.getCompoundFromUUID(uuid);
+        BlockPos startPos = ModItems.gadgetCopyPaste.getStartPos(stack);
+        if (sourceTag == null || startPos == null) return;
 
-        for (BlockMap blockMap : blockMapList) {
-            BlockPos tempPos = blockMap.pos;
-
-            int px = (tempPos.getX() - startPos.getX());
-            int pz = (tempPos.getZ() - startPos.getZ());
-            int nx, nz;
-            IBlockState alteredState = GadgetUtils.rotateOrMirrorBlock(player, operation, blockMap.state);
-            if (operation == PacketRotateMirror.Operation.MIRROR) {
-                if (player.getHorizontalFacing().getAxis() == Axis.X) {
-                    nx = px;
-                    nz = -pz;
-                } else {
-                    nx = -px;
-                    nz = pz;
-                }
-            } else {
-                nx = -pz;
-                nz = px;
-            }
-            BlockPos newPos = new BlockPos(startPos.getX() + nx, tempPos.getY(), startPos.getZ() + nz);
-            posIntArrayList.add(GadgetUtils.relPosToInt(startPos, newPos));
-            blockMapIntState.addToMap(alteredState);
-            stateIntArrayList.add((int) blockMapIntState.findSlot(alteredState));
-            UniqueItem uniqueItem = BlockMapIntState.blockStateToUniqueItem(alteredState, player, tempPos);
-            blockMapIntState.addToStackMap(uniqueItem, alteredState);
-        }
-        int[] posIntArray = posIntArrayList.stream().mapToInt(i -> i).toArray();
-        int[] stateIntArray = stateIntArrayList.stream().mapToInt(i -> i).toArray();
-        tagCompound.setTag("mapIntState", blockMapIntState.putIntStateMapIntoNBT());
-        tagCompound.setTag("mapIntStack", blockMapIntState.putIntStackMapIntoNBT());
-        tagCompound.setIntArray("posIntArray", posIntArray);
-        tagCompound.setIntArray("stateIntArray", stateIntArray);
-        tool.incrementCopyCounter(stack);
-        tagCompound.setInteger("copycounter", tool.getCopyCounter(stack));
-        worldSave.addToMap(tool.getUUID(stack), tagCompound);
-        worldSave.markForSaving();
-        PacketHandler.INSTANCE.sendTo(new PacketBlockMap(tagCompound), (EntityPlayerMP) player);
-        player.sendStatusMessage(new TextComponentString(TextFormatting.AQUA
-                + new TextComponentTranslation("message.gadget." + (player.isSneaking() ? "mirrored" : "rotated")).getUnformattedComponentText()), true);
+        GadgetJobManager.submit((EntityPlayerMP) player, stack,
+                new PasteJob(stack, sourceTag, startPos, operation, player.getHorizontalFacing(), true));
     }
 
     public static void copyBlocks(ItemStack stack, EntityPlayer player, World world, BlockPos startPos, BlockPos endPos) {
         if (startPos != null && endPos != null) {
             GadgetCopyPaste tool = ModItems.gadgetCopyPaste;
-            if (findBlocks(world, startPos, endPos, stack, player, tool)) {
-                tool.setStartPos(stack, startPos);
-                tool.setEndPos(stack, endPos);
+            if (Math.abs(startPos.getX() - endPos.getX()) >= 125 || Math.abs(startPos.getY() - endPos.getY()) >= 125 || Math.abs(startPos.getZ() - endPos.getZ()) >= 125) {
+                player.sendStatusMessage(new TextComponentString(TextFormatting.RED + new TextComponentTranslation("message.gadget.toobigarea").getUnformattedComponentText()), true);
+                return;
             }
+            if (player instanceof EntityPlayerMP)
+                GadgetJobManager.submit((EntityPlayerMP) player, stack, new CopyAreaJob(stack, (EntityPlayerMP) player, world, startPos, endPos, tool));
         }
-    }
-
-    private static boolean findBlocks(World world, BlockPos start, BlockPos end, ItemStack stack, EntityPlayer player, GadgetCopyPaste tool) {
-        setLastBuild(stack, null, 0);
-        int foundTE = 0;
-        int startX = start.getX();
-        int startY = start.getY();
-        int startZ = start.getZ();
-
-        int endX = end.getX();
-        int endY = end.getY();
-        int endZ = end.getZ();
-
-        if (Math.abs(startX - endX) >= 125 || Math.abs(startY - endY) >= 125 || Math.abs(startZ - endZ) >= 125) {
-            player.sendStatusMessage(new TextComponentString(TextFormatting.RED + new TextComponentTranslation("message.gadget.toobigarea").getUnformattedComponentText()), true);
-            return false;
-        }
-
-        int iStartX = startX < endX ? startX : endX;
-        int iStartY = startY < endY ? startY : endY;
-        int iStartZ = startZ < endZ ? startZ : endZ;
-        int iEndX = startX < endX ? endX : startX;
-        int iEndY = startY < endY ? endY : startY;
-        int iEndZ = startZ < endZ ? endZ : startZ;
-        WorldSave worldSave = WorldSave.getWorldSave(world);
-        NBTTagCompound tagCompound = new NBTTagCompound();
-        List<Integer> posIntArrayList = new ArrayList<Integer>();
-        List<Integer> stateIntArrayList = new ArrayList<Integer>();
-        BlockMapIntState blockMapIntState = new BlockMapIntState();
-        Multiset<UniqueItem> itemCountMap = HashMultiset.create();
-
-        int blockCount = 0;
-
-        for (int x = iStartX; x <= iEndX; x++) {
-            for (int y = iStartY; y <= iEndY; y++) {
-                for (int z = iStartZ; z <= iEndZ; z++) {
-                    BlockPos tempPos = new BlockPos(x, y, z);
-                    IBlockState tempState = world.getBlockState(tempPos);
-                    if (!(tempState.getBlock() instanceof EffectBlock) && tempState != Blocks.AIR.getDefaultState() && (world.getTileEntity(tempPos) == null || world.getTileEntity(tempPos) instanceof ConstructionBlockTileEntity) && !tempState.getMaterial().isLiquid() && !SyncedConfig.blockBlacklist.contains(tempState.getBlock())) {
-                        TileEntity te = world.getTileEntity(tempPos);
-                        IBlockState assignState = InventoryManipulation.getSpecificStates(tempState, world, player, tempPos, stack);
-                        IBlockState actualState = assignState.getActualState(world, tempPos);
-                        if (te instanceof ConstructionBlockTileEntity) {
-                            actualState = ((ConstructionBlockTileEntity) te).getActualBlockState();
-                        }
-                        if (actualState != null) {
-                            UniqueItem uniqueItem = BlockMapIntState.blockStateToUniqueItem(actualState, player, tempPos);
-                            if (uniqueItem.item != Items.AIR) {
-                                posIntArrayList.add(GadgetUtils.relPosToInt(start, tempPos));
-                                blockMapIntState.addToMap(actualState);
-                                stateIntArrayList.add((int) blockMapIntState.findSlot(actualState));
-
-                                blockMapIntState.addToStackMap(uniqueItem, actualState);
-                                blockCount++;
-                                if (blockCount > 32768) {
-                                    player.sendStatusMessage(new TextComponentString(TextFormatting.RED + new TextComponentTranslation("message.gadget.toomanyblocks").getUnformattedComponentText()), true);
-                                    return false;
-                                }
-                                NonNullList<ItemStack> drops = NonNullList.create();
-                                if (actualState != null)
-                                    actualState.getBlock().getDrops(drops, world, new BlockPos(0, 0, 0), actualState, 0);
-
-                                int neededItems = 0;
-                                for (ItemStack drop : drops) {
-                                    if (drop.getItem().equals(uniqueItem.item)) {
-                                        neededItems++;
-                                    }
-                                }
-                                if (neededItems == 0) {
-                                    neededItems = 1;
-                                }
-                                itemCountMap.add(uniqueItem, neededItems);
-                            }
-                        }
-                    } else if ((world.getTileEntity(tempPos) != null) && !(world.getTileEntity(tempPos) instanceof ConstructionBlockTileEntity)) {
-                        foundTE++;
-                    }
-                }
-            }
-        }
-        tool.setItemCountMap(stack, itemCountMap);
-        tagCompound.setTag("mapIntState", blockMapIntState.putIntStateMapIntoNBT());
-        tagCompound.setTag("mapIntStack", blockMapIntState.putIntStackMapIntoNBT());
-        int[] posIntArray = posIntArrayList.stream().mapToInt(i -> i).toArray();
-        int[] stateIntArray = stateIntArrayList.stream().mapToInt(i -> i).toArray();
-        tagCompound.setIntArray("posIntArray", posIntArray);
-        tagCompound.setIntArray("stateIntArray", stateIntArray);
-
-        tagCompound.setTag("startPos", NBTUtil.createPosTag(start));
-        tagCompound.setTag("endPos", NBTUtil.createPosTag(end));
-        tagCompound.setInteger("dim", player.dimension);
-        tagCompound.setString("UUID", tool.getUUID(stack));
-        tagCompound.setString("owner", player.getName());
-        tool.incrementCopyCounter(stack);
-        tagCompound.setInteger("copycounter", tool.getCopyCounter(stack));
-
-        worldSave.addToMap(tool.getUUID(stack), tagCompound);
-        worldSave.markForSaving();
-        PacketHandler.INSTANCE.sendTo(new PacketBlockMap(tagCompound), (EntityPlayerMP) player);
-
-        if (foundTE > 0) {
-            player.sendStatusMessage(new TextComponentString(TextFormatting.YELLOW + new TextComponentTranslation("message.gadget.TEinCopy").getUnformattedComponentText() + ": " + foundTE), true);
-        } else {
-            player.sendStatusMessage(new TextComponentString(TextFormatting.AQUA + new TextComponentTranslation("message.gadget.copied").getUnformattedComponentText()), true);
-        }
-        return true;
     }
 
     private void buildBlockMap(World world, BlockPos startPos, ItemStack stack, EntityPlayer player) {
-//        long time = System.nanoTime();
+        if (!(player instanceof EntityPlayerMP))
+            return;
 
         BlockPos anchorPos = getAnchor(stack);
-        BlockPos pos = anchorPos == null ? startPos : anchorPos;
-        NBTTagCompound tagCompound = WorldSave.getWorldSave(world).getCompoundFromUUID(getUUID(stack));
-
-        pos = pos.up(GadgetCopyPaste.getY(stack));
-        pos = pos.east(GadgetCopyPaste.getX(stack));
-        pos = pos.south(GadgetCopyPaste.getZ(stack));
-
-        List<BlockMap> blockMapList = getBlockMapList(tagCompound, pos);
-        setLastBuild(stack, pos, player.dimension);
-
-        for (BlockMap blockMap : blockMapList)
-            placeBlock(world, blockMap.pos, player, blockMap.state, getBlockMapIntState(tagCompound).getIntStackMap());
-
-        GadgetUtils.clearCachedRemoteInventory();
-        setAnchor(stack, null);
-        //System.out.printf("Built %d Blocks in %.2f ms%n", blockMapList.size(), (System.nanoTime() - time) * 1e-6);
-    }
-
-    private void placeBlock(World world, BlockPos pos, EntityPlayer player, IBlockState state, Map<IBlockState, UniqueItem> IntStackMap) {
-        if( world.isOutsideBuildHeight(pos) )
+        BlockPos pasteStart = anchorPos == null ? startPos : anchorPos;
+        String uuid = getStoredUUID(stack);
+        if (uuid == null)
             return;
 
-        IBlockState testState = world.getBlockState(pos);
-        if ((SyncedConfig.canOverwriteBlocks && !testState.getBlock().isReplaceable(world, pos)) ||
-                (!SyncedConfig.canOverwriteBlocks && testState.getBlock().isAir(testState, world, pos)))
+        NBTTagCompound sourceTag = WorldSave.getWorldSave(world).getCompoundFromUUID(uuid);
+        if (sourceTag == null)
             return;
 
-        if (pos.getY() < 0 || state.equals(Blocks.AIR.getDefaultState()) || !player.isAllowEdit())
-            return;
-
-        ItemStack heldItem = getGadget(player);
-        if (heldItem.isEmpty())
-            return;
-
-        if (ModItems.gadgetCopyPaste.getStartPos(heldItem) == null || ModItems.gadgetCopyPaste.getEndPos(heldItem) == null)
-            return;
-
-        UniqueItem uniqueItem = IntStackMap.get(state);
-        if (uniqueItem == null) return; //This shouldn't happen I hope!
-        ItemStack itemStack = new ItemStack(uniqueItem.item, 1, uniqueItem.meta);
-        NonNullList<ItemStack> drops = NonNullList.create();
-        state.getBlock().getDrops(drops, world, pos, state, 0);
-        int neededItems = 0;
-        for (ItemStack drop : drops) {
-            if (drop.getItem().equals(itemStack.getItem())) {
-                neededItems++;
-            }
-        }
-        if (neededItems == 0) {
-            neededItems = 1;
-        }
-        if (!world.isBlockModifiable(player, pos)) {
-            return;
-        }
-
-        BlockSnapshot blockSnapshot = BlockSnapshot.getBlockSnapshot(world, pos);
-        if( !GadgetGeneric.EmitEvent.placeBlock(player, blockSnapshot, EnumFacing.UP, EnumHand.MAIN_HAND) )
-            return;
-
-        ItemStack constructionPaste = new ItemStack(ModItems.constructionPaste);
-        boolean useConstructionPaste = false;
-        if (InventoryManipulation.countItem(itemStack, player, world) < neededItems) {
-            if (InventoryManipulation.countPaste(player) < neededItems) {
-                return;
-            }
-            itemStack = constructionPaste.copy();
-            useConstructionPaste = true;
-        }
-
-        if (!this.canUse(heldItem, player))
-            return;
-
-        boolean useItemSuccess;
-        if (useConstructionPaste) {
-            useItemSuccess = InventoryManipulation.usePaste(player, 1);
-        } else {
-            useItemSuccess = InventoryManipulation.useItem(itemStack, player, neededItems, world);
-        }
-        if (useItemSuccess) {
-            this.applyDamage(heldItem, player);
-            world.spawnEntity(new BlockBuildEntity(world, pos, player, state, 1, state, useConstructionPaste));
-        }
-
+        pasteStart = pasteStart.up(getY(stack)).east(getX(stack)).south(getZ(stack));
+        GadgetJobManager.submit((EntityPlayerMP) player, stack,
+                new PasteJob(stack, sourceTag, pasteStart, null, player.getHorizontalFacing(), false));
     }
 
     public static void anchorBlocks(EntityPlayer player, ItemStack stack) {
@@ -576,42 +369,766 @@ public class GadgetCopyPaste extends GadgetGeneric implements ITemplate {
     }
 
     public void undoBuild(EntityPlayer player, ItemStack heldItem) {
-//        long time = System.nanoTime();
-        NBTTagCompound tagCompound = WorldSave.getWorldSave(player.world).getCompoundFromUUID(ModItems.gadgetCopyPaste.getUUID(heldItem));
-        World world = player.world;
-        if (world.isRemote) {
+        if (!(player instanceof EntityPlayerMP) || player.world.isRemote)
+            return;
+
+        BlockPos lastBuild = getLastBuild(heldItem);
+        Integer dimension = getLastBuildDim(heldItem);
+        String uuid = getStoredUUID(heldItem);
+        if (lastBuild == null || dimension == null || uuid == null)
+            return;
+
+        NBTTagCompound sourceTag = WorldSave.getWorldSave(player.world).getCompoundFromUUID(uuid);
+        if (sourceTag == null)
+            return;
+
+        GadgetJobManager.submit((EntityPlayerMP) player, heldItem,
+                new UndoJob(heldItem, sourceTag, lastBuild, dimension));
+    }
+
+    private static String getStoredUUID(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        if (tag == null)
+            return null;
+        String uuid = tag.getString("UUID");
+        return uuid.isEmpty() ? null : uuid;
+    }
+
+    private static NBTTagCompound copyStackTag(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        return tag == null ? new NBTTagCompound() : tag.copy();
+    }
+
+    private static void setPositionTag(NBTTagCompound tag, String name, @Nullable BlockPos pos, @Nullable Integer dimension) {
+        if (pos == null) {
+            tag.removeTag(name);
             return;
         }
-        BlockPos startPos = getLastBuild(heldItem);
-        if (startPos == null)
-            return;
+        NBTTagCompound posTag = NBTUtil.createPosTag(pos);
+        if (dimension != null)
+            posTag.setInteger("dim", dimension);
+        tag.setTag(name, posTag);
+    }
 
-        Integer dimension = getLastBuildDim(heldItem);
-        ItemStack silkTool = heldItem.copy(); //Setup a Silk Touch version of the tool so we can return stone instead of cobblestone, etc.
-        silkTool.addEnchantment(Enchantments.SILK_TOUCH, 1);
-        List<BlockMap> blockMapList = getBlockMapList(tagCompound, startPos);
-        boolean success = true;
-        for (BlockMap blockMap : blockMapList) {
-            double distance = blockMap.pos.getDistance(player.getPosition().getX(), player.getPosition().getY(), player.getPosition().getZ());
-            boolean sameDim = (player.dimension == dimension);
-            IBlockState currentBlock = world.getBlockState(blockMap.pos);
+    private static NBTTagList itemCountsToNBT(Map<MaterialKey, Integer> counts) {
+        NBTTagList list = new NBTTagList();
+        for (Map.Entry<MaterialKey, Integer> entry : counts.entrySet()) {
+            NBTTagCompound item = new NBTTagCompound();
+            item.setInteger("item", entry.getKey().itemId);
+            item.setInteger("meta", entry.getKey().meta);
+            item.setInteger("count", entry.getValue());
+            list.appendTag(item);
+        }
+        return list;
+    }
 
-            boolean cancelled = !GadgetGeneric.EmitEvent.breakBlock(world, blockMap.pos, currentBlock, player);
-            if (distance < 256 && !cancelled && sameDim) { //Don't allow us to undo a block while its still being placed or too far away
-                if (currentBlock.getBlock() == blockMap.state.getBlock() || currentBlock.getBlock() instanceof ConstructionBlock) {
-                    if (currentBlock.getBlockHardness(world, blockMap.pos) >= 0) {
-                        if( !player.capabilities.isCreativeMode )
-                            currentBlock.getBlock().harvestBlock(world, player, blockMap.pos, currentBlock, world.getTileEntity(blockMap.pos), silkTool);
-                        world.spawnEntity(new BlockBuildEntity(world, blockMap.pos, player, currentBlock, 2, currentBlock, false));
+    private static IBlockState transformState(IBlockState state, PacketRotateMirror.Operation operation, EnumFacing facing) {
+        if (operation == PacketRotateMirror.Operation.MIRROR) {
+            return state.withMirror(facing.getAxis() == Axis.X ? Mirror.LEFT_RIGHT : Mirror.FRONT_BACK);
+        }
+        return state.withRotation(Rotation.CLOCKWISE_90);
+    }
+
+    private static BlockPos transformPosition(BlockPos sourceStart, BlockPos targetStart, int packedPosition,
+                                               PacketRotateMirror.Operation operation, EnumFacing facing) {
+        BlockPos original = GadgetUtils.relIntToPos(sourceStart, packedPosition);
+        int px = original.getX() - sourceStart.getX();
+        int py = original.getY() - sourceStart.getY();
+        int pz = original.getZ() - sourceStart.getZ();
+        if (operation == null)
+            return targetStart.add(px, py, pz);
+
+        int nx;
+        int nz;
+        if (operation == PacketRotateMirror.Operation.MIRROR) {
+            if (facing.getAxis() == Axis.X) {
+                nx = px;
+                nz = -pz;
+            } else {
+                nx = -px;
+                nz = pz;
+            }
+        } else {
+            nx = -pz;
+            nz = px;
+        }
+        return targetStart.add(nx, py, nz);
+    }
+
+    private static PlanData decodePastePlan(NBTTagCompound sourceTag, BlockPos targetStart,
+                                             PacketRotateMirror.Operation operation, EnumFacing facing) {
+        BlockPos sourceStart = GadgetUtils.getPOSFromNBT(sourceTag, "startPos");
+        if (sourceStart == null)
+            throw new IllegalStateException("Copy/paste template has no start position");
+
+        BlockMapIntState stateData = getBlockMapIntState(sourceTag);
+        int[] packedPositions = sourceTag.getIntArray("posIntArray");
+        int[] stateSlots = sourceTag.getIntArray("stateIntArray");
+        if (packedPositions.length != stateSlots.length)
+            throw new IllegalStateException("Copy/paste template position/state arrays differ in length");
+
+        BlockMapIntState transformedData = operation == null ? null : new BlockMapIntState();
+        List<PlacementAction> actions = new ArrayList<PlacementAction>(packedPositions.length);
+        int[] transformedPositions = new int[packedPositions.length];
+        int[] transformedSlots = new int[stateSlots.length];
+
+        for (int i = 0; i < packedPositions.length; i++) {
+            if (Thread.currentThread().isInterrupted())
+                throw new CancellationException();
+
+            IBlockState sourceState = stateData.getStateFromSlot((short) stateSlots[i]);
+            UniqueItem uniqueItem = stateData.getIntStackMap().get(sourceState);
+            if (sourceState == null || uniqueItem == null)
+                throw new IllegalStateException("Copy/paste template contains an invalid state slot");
+
+            IBlockState state = operation == null ? sourceState : transformState(sourceState, operation, facing);
+            BlockPos position = transformPosition(sourceStart, targetStart, packedPositions[i], operation, facing);
+            actions.add(new PlacementAction(PlacementAction.Type.PASTE, position, state, state,
+                    new ItemStack(uniqueItem.item, 1, uniqueItem.meta), false));
+
+            if (operation != null) {
+                transformedData.addToMap(state);
+                transformedSlots[i] = transformedData.findSlot(state);
+                transformedData.addToStackMap(uniqueItem, state);
+                transformedPositions[i] = GadgetUtils.relPosToInt(sourceStart, position);
+            }
+        }
+
+        NBTTagCompound transformedTag = null;
+        if (operation != null) {
+            transformedTag = sourceTag.copy();
+            transformedTag.setTag("mapIntState", transformedData.putIntStateMapIntoNBT());
+            transformedTag.setTag("mapIntStack", transformedData.putIntStackMapIntoNBT());
+            transformedTag.setIntArray("posIntArray", transformedPositions);
+            transformedTag.setIntArray("stateIntArray", transformedSlots);
+        }
+        return new PlanData(PlacementPlan.copyOf(actions), transformedTag);
+    }
+
+    private static final class PlanData {
+        private final PlacementPlan plan;
+        private final NBTTagCompound transformedTag;
+
+        private PlanData(PlacementPlan plan, NBTTagCompound transformedTag) {
+            this.plan = plan;
+            this.transformedTag = transformedTag;
+        }
+    }
+
+    private static final class MaterialKey {
+        private final int itemId;
+        private final int meta;
+
+        private MaterialKey(int itemId, int meta) {
+            this.itemId = itemId;
+            this.meta = meta;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other)
+                return true;
+            if (!(other instanceof MaterialKey))
+                return false;
+            MaterialKey key = (MaterialKey) other;
+            return itemId == key.itemId && meta == key.meta;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * itemId + meta;
+        }
+    }
+
+    private static final class CapturedBlock {
+        private final int packedPosition;
+        private final short stateSlot;
+        private final MaterialKey material;
+        private final int neededItems;
+
+        private CapturedBlock(int packedPosition, short stateSlot, MaterialKey material, int neededItems) {
+            this.packedPosition = packedPosition;
+            this.stateSlot = stateSlot;
+            this.material = material;
+            this.neededItems = neededItems;
+        }
+    }
+
+    private static final class CopyAreaJob implements GadgetJob {
+        private final ItemStack stack;
+        private final BlockPos start;
+        private final BlockPos end;
+        private final int minX;
+        private final int minY;
+        private final int minZ;
+        private final int maxX;
+        private final int maxY;
+        private final int maxZ;
+        private final IdentityHashMap<IBlockState, Short> stateSlots = new IdentityHashMap<IBlockState, Short>();
+        private final List<NBTTagCompound> stateTags = new ArrayList<NBTTagCompound>();
+        private final List<MaterialKey> stateMaterials = new ArrayList<MaterialKey>();
+        private final List<CapturedBlock> capturedBlocks = new ArrayList<CapturedBlock>();
+        private final Map<MaterialKey, Integer> itemCounts = new LinkedHashMap<MaterialKey, Integer>();
+
+        private int x;
+        private int y;
+        private int z;
+        private int foundTE;
+        private int blockCount;
+        private boolean finished;
+        private boolean invalid;
+        private boolean committed;
+        private volatile NBTTagCompound plannedTag;
+
+        private CopyAreaJob(ItemStack stack, EntityPlayerMP player, World world, BlockPos start, BlockPos end, GadgetCopyPaste tool) {
+            this.stack = stack;
+            this.start = start;
+            this.end = end;
+            minX = Math.min(start.getX(), end.getX());
+            minY = Math.min(start.getY(), end.getY());
+            minZ = Math.min(start.getZ(), end.getZ());
+            maxX = Math.max(start.getX(), end.getX());
+            maxY = Math.max(start.getY(), end.getY());
+            maxZ = Math.max(start.getZ(), end.getZ());
+            x = minX;
+            y = minY;
+            z = minZ;
+            stateTags.add(null);
+            stateMaterials.add(null);
+        }
+
+        @Override
+        public boolean captureStep(net.minecraft.world.WorldServer world, EntityPlayerMP player, int budget) {
+            return false;
+        }
+
+        @Override
+        public boolean commitStep(net.minecraft.world.WorldServer world, EntityPlayerMP player, int budget) {
+            return false;
+        }
+
+        @Override
+        public StepResult capture(JobContext context, JobBudget budget) {
+            if (invalid)
+                return StepResult.failed("Copy area exceeds 32768 blocks");
+            if (finished)
+                return StepResult.done(0, blockCount, 0);
+            if (budget == null || !budget.hasSnapshotBudget())
+                return StepResult.blocked();
+
+            EntityPlayerMP player = context.getPlayer();
+            int processed = 0;
+            while (budget.canProcessSnapshot(processed) && !finished && !invalid) {
+                capturePosition(context.getWorld(), player, new BlockPos(x, y, z));
+                processed++;
+                advance();
+            }
+
+            if (invalid)
+                return StepResult.failed("Copy area exceeds 32768 blocks");
+            return finished
+                    ? StepResult.done(processed, blockCount, 0)
+                    : StepResult.more(processed, blockCount, 0);
+        }
+
+        private void capturePosition(World world, EntityPlayerMP player, BlockPos tempPos) {
+            IBlockState tempState = world.getBlockState(tempPos);
+            TileEntity tileEntity = world.getTileEntity(tempPos);
+            if (!(tempState.getBlock() instanceof EffectBlock)
+                    && tempState != Blocks.AIR.getDefaultState()
+                    && (tileEntity == null || tileEntity instanceof ConstructionBlockTileEntity)
+                    && !tempState.getMaterial().isLiquid()
+                    && !SyncedConfig.blockBlacklist.contains(tempState.getBlock())) {
+                IBlockState assignState = InventoryManipulation.getSpecificStates(tempState, world, player, tempPos, stack);
+                IBlockState actualState = assignState == null ? null : assignState.getActualState(world, tempPos);
+                if (tileEntity instanceof ConstructionBlockTileEntity)
+                    actualState = ((ConstructionBlockTileEntity) tileEntity).getActualBlockState();
+
+                if (actualState != null) {
+                    UniqueItem uniqueItem = BlockMapIntState.blockStateToUniqueItem(actualState, player, tempPos);
+                    if (uniqueItem.item != Items.AIR) {
+                        if (blockCount >= 32768) {
+                            player.sendStatusMessage(new TextComponentString(TextFormatting.RED
+                                    + new TextComponentTranslation("message.gadget.toomanyblocks").getUnformattedComponentText()), true);
+                            invalid = true;
+                            return;
+                        }
+
+                        MaterialKey material = new MaterialKey(Item.getIdFromItem(uniqueItem.item), uniqueItem.meta);
+                        Short slot = stateSlots.get(actualState);
+                        if (slot == null) {
+                            slot = (short) stateTags.size();
+                            stateSlots.put(actualState, slot);
+                            stateTags.add(GadgetUtils.stateToCompound(actualState));
+                            stateMaterials.add(material);
+                        } else {
+                            stateMaterials.set(slot, material);
+                        }
+
+                        NonNullList<ItemStack> drops = NonNullList.create();
+                        actualState.getBlock().getDrops(drops, world, BlockPos.ORIGIN, actualState, 0);
+                        int neededItems = 0;
+                        for (ItemStack drop : drops) {
+                            if (drop.getItem() == uniqueItem.item)
+                                neededItems += drop.getCount();
+                        }
+                        if (neededItems == 0)
+                            neededItems = 1;
+
+                        capturedBlocks.add(new CapturedBlock(GadgetUtils.relPosToInt(start, tempPos), slot, material, neededItems));
+                        itemCounts.put(material, itemCounts.containsKey(material)
+                                ? itemCounts.get(material) + neededItems : neededItems);
+                        blockCount++;
                     }
                 }
-            } else {
-                player.sendStatusMessage(new TextComponentString(TextFormatting.RED + new TextComponentTranslation("message.gadget.undofailed").getUnformattedComponentText()), true);
-                success = false;
+            } else if (tileEntity != null && !(tileEntity instanceof ConstructionBlockTileEntity)) {
+                foundTE++;
             }
-            //System.out.printf("Undid %d Blocks in %.2f ms%n", blockMapList.size(), (System.nanoTime() - time) * 1e-6);
         }
-        if (success) setLastBuild(heldItem, null, 0);
+
+        private void advance() {
+            if (z < maxZ) {
+                z++;
+                return;
+            }
+            z = minZ;
+            if (y < maxY) {
+                y++;
+                return;
+            }
+            y = minY;
+            if (x < maxX) {
+                x++;
+                return;
+            }
+            finished = true;
+        }
+
+        @Override
+        public CompletableFuture<PlacementPlan> planAsync(Executor executor) {
+            return CompletableFuture.supplyAsync(() -> {
+                if (invalid)
+                    throw new IllegalStateException("Copy area exceeds 32768 blocks");
+
+                NBTTagCompound tag = new NBTTagCompound();
+                NBTTagList stateMap = new NBTTagList();
+                NBTTagList stackMap = new NBTTagList();
+                for (int i = 1; i < stateTags.size(); i++) {
+                    if (Thread.currentThread().isInterrupted())
+                        throw new CancellationException();
+                    NBTTagCompound stateEntry = new NBTTagCompound();
+                    stateEntry.setShort("mapSlot", (short) i);
+                    stateEntry.setTag("mapState", stateTags.get(i).copy());
+                    stateMap.appendTag(stateEntry);
+
+                    NBTTagCompound stackEntry = new NBTTagCompound();
+                    stackEntry.setInteger("item", stateMaterials.get(i).itemId);
+                    stackEntry.setInteger("meta", stateMaterials.get(i).meta);
+                    stackEntry.setTag("state", stateTags.get(i).copy());
+                    stackMap.appendTag(stackEntry);
+                }
+
+                int[] positions = new int[capturedBlocks.size()];
+                int[] slots = new int[capturedBlocks.size()];
+                for (int i = 0; i < capturedBlocks.size(); i++) {
+                    if (Thread.currentThread().isInterrupted())
+                        throw new CancellationException();
+                    CapturedBlock block = capturedBlocks.get(i);
+                    positions[i] = block.packedPosition;
+                    slots[i] = block.stateSlot;
+                }
+                tag.setTag("mapIntState", stateMap);
+                tag.setTag("mapIntStack", stackMap);
+                tag.setIntArray("posIntArray", positions);
+                tag.setIntArray("stateIntArray", slots);
+                plannedTag = tag;
+                return PlacementPlan.empty();
+            }, executor);
+        }
+
+        @Override
+        public StepResult commit(JobContext context, JobBudget budget) {
+            if (committed)
+                return StepResult.done(0, 0, 0);
+            if (plannedTag == null || budget == null || !budget.hasCommitBudget() || !budget.canProcessCommit(0))
+                return StepResult.blocked();
+
+            EntityPlayerMP player = context.getPlayer();
+            String uuid = getStoredUUID(stack);
+            if (uuid == null)
+                uuid = UUID.randomUUID().toString();
+
+            NBTTagCompound finalTag = plannedTag.copy();
+            NBTTagCompound finalToolTag = copyStackTag(stack);
+            int copyCounter = finalToolTag.getInteger("copycounter") + 1;
+            finalTag.setTag("startPos", NBTUtil.createPosTag(start));
+            finalTag.setTag("endPos", NBTUtil.createPosTag(end));
+            finalTag.setInteger("dim", player.dimension);
+            finalTag.setString("UUID", uuid);
+            finalTag.setString("owner", player.getName());
+            finalTag.setInteger("copycounter", copyCounter);
+            finalToolTag.setString("UUID", uuid);
+            finalToolTag.setTag("itemcountmap", itemCountsToNBT(itemCounts));
+            finalToolTag.setInteger("copycounter", copyCounter);
+            finalToolTag.setTag("startPos", NBTUtil.createPosTag(start));
+            finalToolTag.setTag("endPos", NBTUtil.createPosTag(end));
+            finalToolTag.removeTag("lastBuild");
+
+            WorldSave worldSave = WorldSave.getWorldSave(context.getWorld());
+            worldSave.addToMap(uuid, finalTag.copy());
+            worldSave.markForSaving();
+            stack.setTagCompound(finalToolTag);
+            PacketHandler.INSTANCE.sendTo(new PacketBlockMap(finalTag.copy()), player);
+            committed = true;
+
+            if (foundTE > 0) {
+                player.sendStatusMessage(new TextComponentString(TextFormatting.YELLOW
+                        + new TextComponentTranslation("message.gadget.TEinCopy").getUnformattedComponentText()
+                        + ": " + foundTE), true);
+            } else {
+                player.sendStatusMessage(new TextComponentString(TextFormatting.AQUA
+                        + new TextComponentTranslation("message.gadget.copied").getUnformattedComponentText()), true);
+            }
+            return StepResult.done(1, 1, 0);
+        }
+
+        @Override
+        public void cancel(CancelReason reason) {
+        }
+    }
+
+    private static final class PasteJob implements GadgetJob {
+        private final ItemStack stack;
+        private final NBTTagCompound sourceTag;
+        private final BlockPos targetStart;
+        private final PacketRotateMirror.Operation operation;
+        private final EnumFacing facing;
+        private final boolean transformOnly;
+        private final GadgetCopyPaste tool;
+
+        private volatile PlacementPlan plan;
+        private volatile NBTTagCompound transformedTag;
+        private Iterator<PlacementAction> commitIterator;
+        private boolean commitStarted;
+        private boolean finished;
+        private boolean transformedCommitted;
+        private boolean lastBuildEstablished;
+        private int skipped;
+
+        private PasteJob(ItemStack stack, NBTTagCompound sourceTag, BlockPos targetStart,
+                         PacketRotateMirror.Operation operation, EnumFacing facing, boolean transformOnly) {
+            this.stack = stack;
+            this.sourceTag = sourceTag.copy();
+            this.targetStart = new BlockPos(targetStart);
+            this.operation = operation;
+            this.facing = facing;
+            this.transformOnly = transformOnly;
+            this.tool = ModItems.gadgetCopyPaste;
+        }
+
+        @Override
+        public boolean captureStep(net.minecraft.world.WorldServer world, EntityPlayerMP player, int budget) {
+            return false;
+        }
+
+        @Override
+        public boolean commitStep(net.minecraft.world.WorldServer world, EntityPlayerMP player, int budget) {
+            return false;
+        }
+
+        @Override
+        public CompletableFuture<PlacementPlan> planAsync(Executor executor) {
+            return CompletableFuture.supplyAsync(() -> {
+                if (Thread.currentThread().isInterrupted())
+                    throw new CancellationException();
+                PlanData data = decodePastePlan(sourceTag, targetStart, operation, facing);
+                if (Thread.currentThread().isInterrupted())
+                    throw new CancellationException();
+                plan = data.plan;
+                transformedTag = data.transformedTag;
+                return data.plan;
+            }, executor);
+        }
+
+        @Override
+        public StepResult commit(JobContext context, JobBudget budget) {
+            if (budget == null || !budget.hasCommitBudget() || !budget.canProcessCommit(0))
+                return StepResult.blocked();
+            if (transformOnly)
+                return commitTransformedTemplate(context);
+            if (plan == null)
+                return StepResult.blocked();
+
+            if (!commitStarted) {
+                commitIterator = plan.iterator();
+                commitStarted = true;
+            }
+
+            int processed = 0;
+            int succeeded = 0;
+            while (budget.canProcessCommit(processed) && commitIterator.hasNext()) {
+                PlacementAction action = commitIterator.next();
+                processed++;
+                if (!context.getWorld().isBlockLoaded(action.getPos())) {
+                    skipped++;
+                    continue;
+                }
+                if (commitPasteAction(context, action))
+                    succeeded++;
+                else
+                    skipped++;
+            }
+
+            if (!commitIterator.hasNext()) {
+                finish(context.getPlayer());
+                return StepResult.done(processed, succeeded, skipped);
+            }
+            return StepResult.more(processed, succeeded, skipped);
+        }
+
+        private StepResult commitTransformedTemplate(JobContext context) {
+            if (transformedCommitted)
+                return StepResult.done(0, 0, 0);
+            if (transformedTag == null)
+                return StepResult.blocked();
+
+            EntityPlayerMP player = context.getPlayer();
+            String uuid = getStoredUUID(stack);
+            if (uuid == null)
+                return StepResult.failed("Copy/paste template has no UUID");
+
+            NBTTagCompound finalTag = transformedTag.copy();
+            NBTTagCompound finalToolTag = copyStackTag(stack);
+            int copyCounter = finalToolTag.getInteger("copycounter") + 1;
+            finalTag.setString("UUID", uuid);
+            finalTag.setInteger("copycounter", copyCounter);
+            finalToolTag.setInteger("copycounter", copyCounter);
+
+            WorldSave worldSave = WorldSave.getWorldSave(context.getWorld());
+            worldSave.addToMap(uuid, finalTag.copy());
+            worldSave.markForSaving();
+            stack.setTagCompound(finalToolTag);
+            PacketHandler.INSTANCE.sendTo(new PacketBlockMap(finalTag.copy()), player);
+            transformedCommitted = true;
+
+            String message = operation == PacketRotateMirror.Operation.MIRROR ? "mirrored" : "rotated";
+            player.sendStatusMessage(new TextComponentString(TextFormatting.AQUA
+                    + new TextComponentTranslation("message.gadget." + message).getUnformattedComponentText()), true);
+            return StepResult.done(1, 1, 0);
+        }
+
+        private boolean commitPasteAction(JobContext context, PlacementAction action) {
+            World world = context.getWorld();
+            EntityPlayerMP player = context.getPlayer();
+            BlockPos pos = action.getPos();
+            IBlockState state = action.getState();
+            if (state == null || state == Blocks.AIR.getDefaultState() || pos.getY() < 0
+                    || world.isOutsideBuildHeight(pos) || !player.isAllowEdit())
+                return false;
+
+            IBlockState current = world.getBlockState(pos);
+            boolean replaceable = current.getBlock().isReplaceable(world, pos);
+            if (SyncedConfig.canOverwriteBlocks ? !replaceable : !current.getBlock().isAir(current, world, pos))
+                return false;
+            if (!world.isBlockModifiable(player, pos))
+                return false;
+
+            ItemStack material = action.getMaterialStack();
+            NonNullList<ItemStack> drops = NonNullList.create();
+            state.getBlock().getDrops(drops, world, pos, state, 0);
+            int neededItems = 0;
+            for (ItemStack drop : drops) {
+                if (drop.getItem() == material.getItem() && drop.getMetadata() == material.getMetadata())
+                    neededItems += drop.getCount();
+            }
+            if (neededItems == 0)
+                neededItems = 1;
+
+            boolean useConstructionPaste = false;
+            if (InventoryManipulation.countItem(material, player, world) < neededItems) {
+                if (InventoryManipulation.countPaste(player) < neededItems)
+                    return false;
+                material = new ItemStack(ModItems.constructionPaste);
+                useConstructionPaste = true;
+            }
+
+            BlockSnapshot blockSnapshot = BlockSnapshot.getBlockSnapshot(world, pos);
+            if (!GadgetGeneric.EmitEvent.placeBlock(player, blockSnapshot, EnumFacing.UP, EnumHand.MAIN_HAND))
+                return false;
+            if (!tool.canUse(stack, player))
+                return false;
+
+            boolean used = useConstructionPaste
+                    ? InventoryManipulation.usePaste(player, 1)
+                    : InventoryManipulation.useItem(material, player, neededItems, world);
+            if (!used)
+                return false;
+
+            tool.applyDamage(stack, player);
+            IBlockState actualState = action.getActualState() == null ? state : action.getActualState();
+            world.spawnEntity(new BlockBuildEntity(world, pos, player, state, 1, actualState, useConstructionPaste));
+            if (!lastBuildEstablished) {
+                NBTTagCompound tag = copyStackTag(stack);
+                setPositionTag(tag, "lastBuild", targetStart, player.dimension);
+                stack.setTagCompound(tag);
+                lastBuildEstablished = true;
+            }
+            return true;
+        }
+
+        private void finish(EntityPlayerMP player) {
+            if (finished)
+                return;
+            finished = true;
+            GadgetUtils.clearCachedRemoteInventory();
+            setAnchor(stack, null);
+        }
+
+        @Override
+        public void cancel(CancelReason reason) {
+            GadgetUtils.clearCachedRemoteInventory();
+        }
+    }
+
+    private static final class UndoJob implements GadgetJob {
+        private final ItemStack stack;
+        private final NBTTagCompound sourceTag;
+        private final BlockPos targetStart;
+        private final int dimension;
+        private final ItemStack silkTool;
+
+        private volatile PlacementPlan plan;
+        private Iterator<PlacementAction> commitIterator;
+        private boolean commitStarted;
+        private boolean finished;
+        private int failedItems;
+
+        private UndoJob(ItemStack stack, NBTTagCompound sourceTag, BlockPos targetStart, int dimension) {
+            this.stack = stack;
+            this.sourceTag = sourceTag.copy();
+            this.targetStart = new BlockPos(targetStart);
+            this.dimension = dimension;
+            this.silkTool = stack.copy();
+            this.silkTool.addEnchantment(Enchantments.SILK_TOUCH, 1);
+        }
+
+        @Override
+        public boolean captureStep(net.minecraft.world.WorldServer world, EntityPlayerMP player, int budget) {
+            return false;
+        }
+
+        @Override
+        public boolean commitStep(net.minecraft.world.WorldServer world, EntityPlayerMP player, int budget) {
+            return false;
+        }
+
+        @Override
+        public CompletableFuture<PlacementPlan> planAsync(Executor executor) {
+            return CompletableFuture.supplyAsync(() -> {
+                if (Thread.currentThread().isInterrupted())
+                    throw new CancellationException();
+                BlockPos sourceStart = GadgetUtils.getPOSFromNBT(sourceTag, "startPos");
+                if (sourceStart == null)
+                    throw new IllegalStateException("Copy/paste template has no start position");
+
+                BlockMapIntState stateData = getBlockMapIntState(sourceTag);
+                int[] packedPositions = sourceTag.getIntArray("posIntArray");
+                int[] stateSlots = sourceTag.getIntArray("stateIntArray");
+                if (packedPositions.length != stateSlots.length)
+                    throw new IllegalStateException("Copy/paste template position/state arrays differ in length");
+
+                List<PlacementAction> actions = new ArrayList<PlacementAction>(packedPositions.length);
+                for (int i = 0; i < packedPositions.length; i++) {
+                    if (Thread.currentThread().isInterrupted())
+                        throw new CancellationException();
+                    IBlockState state = stateData.getStateFromSlot((short) stateSlots[i]);
+                    if (state == null)
+                        throw new IllegalStateException("Copy/paste template contains an invalid state slot");
+                    actions.add(new PlacementAction(PlacementAction.Type.UNDO,
+                            GadgetUtils.relIntToPos(targetStart, packedPositions[i]), state, state,
+                            ItemStack.EMPTY, false));
+                }
+                plan = PlacementPlan.copyOf(actions);
+                return plan;
+            }, executor);
+        }
+
+        @Override
+        public StepResult commit(JobContext context, JobBudget budget) {
+            if (budget == null || !budget.hasCommitBudget() || !budget.canProcessCommit(0))
+                return StepResult.blocked();
+            if (plan == null)
+                return StepResult.blocked();
+
+            if (!commitStarted) {
+                commitIterator = plan.iterator();
+                commitStarted = true;
+            }
+
+            int processed = 0;
+            int succeeded = 0;
+            while (budget.canProcessCommit(processed) && commitIterator.hasNext()) {
+                PlacementAction action = commitIterator.next();
+                processed++;
+                if (!context.getWorld().isBlockLoaded(action.getPos())) {
+                    failedItems++;
+                    continue;
+                }
+                if (undoAction(context, action))
+                    succeeded++;
+                else
+                    failedItems++;
+            }
+
+            if (!commitIterator.hasNext()) {
+                finish(context.getPlayer());
+                return StepResult.done(processed, succeeded, failedItems);
+            }
+            return StepResult.more(processed, succeeded, failedItems);
+        }
+
+        private boolean undoAction(JobContext context, PlacementAction action) {
+            World world = context.getWorld();
+            EntityPlayerMP player = context.getPlayer();
+            BlockPos pos = action.getPos();
+            if (player.dimension != dimension
+                    || pos.getDistance(player.getPosition().getX(), player.getPosition().getY(), player.getPosition().getZ()) >= 256)
+                return false;
+
+            IBlockState current = world.getBlockState(pos);
+            if (current.getBlock().isAir(current, world, pos))
+                return true;
+            if (current.getBlock() != action.getState().getBlock()
+                    && !(current.getBlock() instanceof ConstructionBlock))
+                return false;
+            if (current.getBlockHardness(world, pos) < 0)
+                return false;
+            if (!GadgetGeneric.EmitEvent.breakBlock(world, pos, current, player))
+                return false;
+
+            if (!player.capabilities.isCreativeMode)
+                current.getBlock().harvestBlock(world, player, pos, current, world.getTileEntity(pos), silkTool);
+            world.spawnEntity(new BlockBuildEntity(world, pos, player, current, 2, current, false));
+            return true;
+        }
+
+        private void finish(EntityPlayerMP player) {
+            if (finished)
+                return;
+            finished = true;
+            if (failedItems == 0) {
+                NBTTagCompound tag = copyStackTag(stack);
+                setPositionTag(tag, "lastBuild", null, null);
+                stack.setTagCompound(tag);
+            } else {
+                player.sendStatusMessage(new TextComponentString(TextFormatting.RED
+                        + new TextComponentTranslation("message.gadget.undofailed").getUnformattedComponentText()), true);
+            }
+        }
+
+        @Override
+        public void cancel(CancelReason reason) {
+        }
     }
 
     public static ItemStack getGadget(EntityPlayer player) {

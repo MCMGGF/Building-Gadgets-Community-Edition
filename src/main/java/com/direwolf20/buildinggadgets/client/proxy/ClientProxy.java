@@ -1,6 +1,7 @@
 package com.direwolf20.buildinggadgets.client.proxy;
 
 import com.direwolf20.buildinggadgets.client.KeyBindings;
+import com.direwolf20.buildinggadgets.client.util.RenderBufferRecovery;
 import com.direwolf20.buildinggadgets.common.blocks.ModBlocks;
 import com.direwolf20.buildinggadgets.common.blocks.Models.BakedModelLoader;
 import com.direwolf20.buildinggadgets.common.blocks.templatemanager.TemplateManagerContainer;
@@ -88,16 +89,19 @@ public class ClientProxy extends CommonProxy {
         if (heldItem.isEmpty())
             return;
 
-        if (heldItem.getItem() instanceof GadgetBuilding) {
-            ToolRenders.renderBuilderOverlay(evt, player, heldItem);
-        } else if (heldItem.getItem() instanceof GadgetExchanger) {
-            ToolRenders.renderExchangerOverlay(evt, player, heldItem);
-        } else if (heldItem.getItem() instanceof GadgetCopyPaste) {
-            ToolRenders.renderPasteOverlay(evt, player, heldItem);
-        } else if (heldItem.getItem() instanceof GadgetDestruction) {
-            ToolRenders.renderDestructionOverlay(evt, player, heldItem);
+        try {
+            if (heldItem.getItem() instanceof GadgetBuilding) {
+                ToolRenders.renderBuilderOverlay(evt, player, heldItem);
+            } else if (heldItem.getItem() instanceof GadgetExchanger) {
+                ToolRenders.renderExchangerOverlay(evt, player, heldItem);
+            } else if (heldItem.getItem() instanceof GadgetCopyPaste) {
+                ToolRenders.renderPasteOverlay(evt, player, heldItem);
+            } else if (heldItem.getItem() instanceof GadgetDestruction) {
+                ToolRenders.renderDestructionOverlay(evt, player, heldItem);
+            }
+        } catch (Throwable throwable) {
+            RenderBufferRecovery.recover("Building Gadgets world overlay", throwable);
         }
-
     }
 
     @SubscribeEvent

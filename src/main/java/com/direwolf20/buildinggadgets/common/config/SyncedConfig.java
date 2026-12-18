@@ -7,6 +7,7 @@ import com.direwolf20.buildinggadgets.common.network.PacketHandler;
 import com.direwolf20.buildinggadgets.common.network.PacketSyncConfig;
 import com.direwolf20.buildinggadgets.common.tools.ReflectionTool;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.nbt.NBTBase;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
@@ -87,6 +88,42 @@ public class SyncedConfig {
     public static int maxRange;
 
     @AutoSync
+    public static String schedulerMode;
+
+    @AutoSync
+    public static boolean enableAsyncPlanning;
+
+    @AutoSync
+    public static int planningThreads;
+
+    @AutoSync
+    public static int snapshotBlocksPerTick;
+
+    @AutoSync
+    public static int snapshotTimeBudgetMicros;
+
+    @AutoSync
+    public static int commitBlocksPerTick;
+
+    @AutoSync
+    public static int commitTimeBudgetMicros;
+
+    @AutoSync
+    public static int globalSnapshotBlocksPerTick;
+
+    @AutoSync
+    public static int globalSnapshotTimeBudgetMicros;
+
+    @AutoSync
+    public static int globalCommitBlocksPerTick;
+
+    @AutoSync
+    public static int globalCommitTimeBudgetMicros;
+
+    @AutoSync
+    public static int jobTimeoutTicks;
+
+    @AutoSync
     public static boolean enableDestructionGadget;
 
     @AutoSync
@@ -138,6 +175,18 @@ public class SyncedConfig {
 
         maxRange = Config.subCategoryGadgets.maxRange;
         energyMax = Config.subCategoryGadgets.maxEnergy;
+        schedulerMode = Config.subCategoryGadgets.subCategoryAsyncJobs.schedulerMode;
+        enableAsyncPlanning = Config.subCategoryGadgets.subCategoryAsyncJobs.enableAsyncPlanning;
+        planningThreads = Config.subCategoryGadgets.subCategoryAsyncJobs.planningThreads;
+        snapshotBlocksPerTick = Config.subCategoryGadgets.subCategoryAsyncJobs.snapshotBlocksPerTick;
+        snapshotTimeBudgetMicros = Config.subCategoryGadgets.subCategoryAsyncJobs.snapshotTimeBudgetMicros;
+        commitBlocksPerTick = Config.subCategoryGadgets.subCategoryAsyncJobs.commitBlocksPerTick;
+        commitTimeBudgetMicros = Config.subCategoryGadgets.subCategoryAsyncJobs.commitTimeBudgetMicros;
+        globalSnapshotBlocksPerTick = Config.subCategoryGadgets.subCategoryAsyncJobs.globalSnapshotBlocksPerTick;
+        globalSnapshotTimeBudgetMicros = Config.subCategoryGadgets.subCategoryAsyncJobs.globalSnapshotTimeBudgetMicros;
+        globalCommitBlocksPerTick = Config.subCategoryGadgets.subCategoryAsyncJobs.globalCommitBlocksPerTick;
+        globalCommitTimeBudgetMicros = Config.subCategoryGadgets.subCategoryAsyncJobs.globalCommitTimeBudgetMicros;
+        jobTimeoutTicks = Config.subCategoryGadgets.subCategoryAsyncJobs.jobTimeoutTicks;
 
         energyCostBuilder = Config.subCategoryGadgets.subCategoryGadgetBuilding.energyCostBuilder;
         damageCostBuilder = Config.subCategoryGadgets.subCategoryGadgetBuilding.damageCostBuilder;
@@ -172,6 +221,21 @@ public class SyncedConfig {
         if (FMLCommonHandler.instance().getEffectiveSide() == Side.SERVER)
             //Testing showed, that this does absolutely nothing if called from outside game (besides taking up a small bit of processing time of course)
             PacketHandler.INSTANCE.sendTo(new PacketSyncConfig(SyncedConfig.parseSynchronisation()), player);
+    }
+
+    public static int sendConfigUpdateToAll(MinecraftServer server) {
+        if (server == null || FMLCommonHandler.instance().getEffectiveSide() != Side.SERVER)
+            return 0;
+
+        NBTTagCompound payload = parseSynchronisation();
+        List<EntityPlayerMP> players = server.getPlayerList().getPlayers();
+        for (EntityPlayerMP player : players)
+            PacketHandler.INSTANCE.sendTo(new PacketSyncConfig(payload.copy()), player);
+        return players.size();
+    }
+
+    public static void reloadFromConfig() {
+        transferValues();
     }
 
     private static NBTTagCompound parseSynchronisation() {

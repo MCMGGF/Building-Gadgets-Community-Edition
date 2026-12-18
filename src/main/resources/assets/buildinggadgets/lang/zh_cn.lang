@@ -18,6 +18,7 @@ message.gadget.toolrange=工具当前范围
 message.gadget.anchorrender=锚定点已渲染
 message.gadget.anchorremove=锚定点已移除
 message.gadget.nothingtoundo=没有需要撤销的操作
+message.gadget.jobbusy=已有一个建筑小帮手任务正在运行
 message.gadget.undofailed=撤销失败，尝试靠近一点？
 message.gadget.fuzzymode=模糊模式
 message.gadget.copied=区域已复制

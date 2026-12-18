@@ -100,6 +100,7 @@ message.gadget.connectedarea=Connected Area
 message.gadget.connectedsurface=Connected Surface
 message.gadget.invalidblock=Invalid Block
 message.gadget.nothingtoundo=Nothing To Undo
+message.gadget.jobbusy=A Building Gadgets operation is already running
 message.gadget.pastefailed=Paste Failed, Invalid JSON
 message.gadget.pastefailed.linkcopied=Paste Failed. Please copy the raw json data, instead of a Link
 message.gadget.pastesuccess=Paste from Clipboard successful

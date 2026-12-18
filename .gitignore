@@ -4,6 +4,8 @@
 !/gradle
 !/src
 !/.github
+!/docs
+!/docs/**
 
 # files
 !/.gitignore

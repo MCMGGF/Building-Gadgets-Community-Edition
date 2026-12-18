@@ -2,7 +2,9 @@ package com.direwolf20.buildinggadgets.common;
 
 import com.direwolf20.buildinggadgets.common.commands.DeleteBlockMapsCommand;
 import com.direwolf20.buildinggadgets.common.commands.FindBlockMapsCommand;
+import com.direwolf20.buildinggadgets.common.commands.ReloadConfigCommand;
 import com.direwolf20.buildinggadgets.common.items.ModItems;
+import com.direwolf20.buildinggadgets.common.jobs.GadgetJobManager;
 import com.direwolf20.buildinggadgets.common.proxy.CommonProxy;
 import net.minecraft.creativetab.CreativeTabs;
 import net.minecraft.item.ItemStack;
@@ -14,6 +16,7 @@ import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPostInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLServerStartingEvent;
+import net.minecraftforge.fml.common.event.FMLServerStoppingEvent;
 import org.apache.logging.log4j.Logger;
 
 
@@ -63,5 +66,11 @@ public class BuildingGadgets {
     public void serverLoad(FMLServerStartingEvent event) {
         event.registerServerCommand(new FindBlockMapsCommand());
         event.registerServerCommand(new DeleteBlockMapsCommand());
+        event.registerServerCommand(new ReloadConfigCommand());
+    }
+
+    @Mod.EventHandler
+    public void serverStopping(@SuppressWarnings("unused") FMLServerStoppingEvent event) {
+        GadgetJobManager.shutdown();
     }
 }
